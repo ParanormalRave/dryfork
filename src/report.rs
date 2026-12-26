@@ -50,13 +50,23 @@ fn render(source: &Source, outcomes: &[Outcome]) -> String {
     TEMPLATE.replace("__DATA__", &data.to_string().replace('<', "\\u003c"))
 }
 
+/// The one-word verdict the page uses.
+fn word(verdict: Verdict) -> &'static str {
+    match verdict {
+        Verdict::Safe => "SAFE",
+        Verdict::Slow => "SLOW",
+        Verdict::Blocked => "BLOCKED",
+        Verdict::Failed => "FAILED",
+        Verdict::Unknown => "UNKNOWN",
+    }
+}
+
 /// Everything the page shows about one migration.
 fn migration(o: &Outcome) -> Value {
     let file = &o.file;
     let table = o.blocker.as_ref().map_or("a table", |b| b.table.as_str());
-    let (word, headline, reason, next) = match o.verdict {
+    let (headline, reason, next) = match o.verdict {
         Verdict::Safe => (
-            "SAFE",
             format!("`{file}` is safe to run"),
             format!("It finished, and none of the {} app queries got stuck behind it.", o.sent),
             vec![
@@ -65,7 +75,6 @@ fn migration(o: &Outcome) -> Value {
             ],
         ),
         Verdict::Slow => (
-            "SLOW",
             format!("`{file}` works, but it freezes the app"),
             format!("It finished, but {} app queries were stuck while it ran.", o.stuck),
             vec![
@@ -74,26 +83,27 @@ fn migration(o: &Outcome) -> Value {
             ],
         ),
         Verdict::Blocked => (
-            "BLOCKED",
             format!("Do not run `{file}` yet"),
             format!("It is waiting for `{table}`, which an open transaction is still using. While it waited, {} app queries got stuck behind it.", o.stuck),
             vec![
-                match &o.blocker {
-                    Some(b) => format!("Let pid {} finish, or ask its owner to close it.", b.pid),
-                    None => "Find the open transaction and let it finish.".to_string(),
+                match (&o.blocker, &o.fix) {
+                    (Some(b), Some(f)) if f.verdict == Verdict::Safe => format!(
+                        "Let pid {} finish, or end it. We ended it on a copy, and the migration then ran safely. Ending it throws away its unsaved work.",
+                        b.pid
+                    ),
+                    (Some(b), _) => format!("Let pid {} finish, or ask its owner to close it.", b.pid),
+                    _ => "Find the open transaction and let it finish.".to_string(),
                 },
                 "Run Dryfork again to check that the table is free.".to_string(),
                 "Keep `lock_timeout` set on production, so it gives up instead of freezing the app.".to_string(),
             ],
         ),
         Verdict::Failed => (
-            "FAILED",
             format!("`{file}` does not work"),
             "Postgres refused it, so it would fail on production too.".to_string(),
             vec!["Fix the error, then run Dryfork again.".to_string()],
         ),
         Verdict::Unknown => (
-            "UNKNOWN",
             format!("`{file}` was not really tested"),
             "It finished, but no app queries ran beside it, so this proves nothing.".to_string(),
             vec!["Check `load.sql`, then run Dryfork again.".to_string()],
@@ -102,7 +112,7 @@ fn migration(o: &Outcome) -> Value {
 
     json!({
         "file": file,
-        "verdict": word,
+        "verdict": word(o.verdict),
         "headline": headline,
         "reason": reason,
         "next": next,
@@ -118,6 +128,9 @@ fn migration(o: &Outcome) -> Value {
         "blocker": o.blocker.as_ref().map(|b| json!({
             "pid": b.pid, "app": b.app, "open_for": b.open_for,
             "holds": b.holds, "table": b.table, "query": b.query,
+        })),
+        "fix": o.fix.as_ref().map(|f| json!({
+            "pid": f.pid, "verdict": word(f.verdict), "stuck": f.stuck, "sent": f.sent,
         })),
         "checks": checks(o),
     })
@@ -164,6 +177,7 @@ mod tests {
             sql: sql.into(),
             verdict: Verdict::Safe,
             blocker: None,
+            fix: None,
             failure: None,
             waiting: vec![0; 17],
             stuck: 0,

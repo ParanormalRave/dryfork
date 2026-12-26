@@ -5,6 +5,7 @@ mod verdict;
 use std::error::Error;
 use std::time::Duration;
 
+use tokio::sync::watch::Receiver;
 use tokio_stream::StreamExt;
 use virtax::{Client, Ended, Exec, MachineId, PointId, Typed, Written};
 
@@ -106,12 +107,21 @@ struct Blocker {
     query: String,
 }
 
+/// What happened when we ended the blocker on a second fork and tried again.
+struct Fix {
+    pid: String,
+    verdict: Verdict,
+    stuck: u32,
+    sent: u32,
+}
+
 /// Everything we learned from testing one migration.
 struct Outcome {
     file: String,
     sql: String,
     verdict: Verdict,
     blocker: Option<Blocker>,
+    fix: Option<Fix>,
     failure: Option<String>,
     waiting: Vec<u32>,
     stuck: u32,
@@ -157,18 +167,43 @@ fn read_seconds(out: &str) -> f64 {
 }
 
 /// Make a fork, test one migration on it, and always delete the fork afterwards.
+/// With `end_first`, that process is ended on the fork before the migration runs.
 async fn test_on_fork(
     client: &Client,
     point_id: &PointId,
     path: &str,
     sql: &str,
+    end_first: Option<&str>,
+    stop: &mut Receiver<bool>,
 ) -> Result<Outcome, Box<dyn Error>> {
     let fork = Fork::create(client, point_id, &label_of(path)).await?;
-    let result = test_migration(client, &fork, path, sql).await;
+    let result = tokio::select! {
+        result = test_migration(client, &fork, path, sql, end_first) => result,
+        _ = stop.wait_for(|stopped| *stopped) => Err("stopped with Ctrl+C".into()),
+    };
     let cleaned = fork.destroy().await;
 
     let outcome = result?;
     cleaned?;
+    Ok(outcome)
+}
+
+/// Test a migration. If something blocks it, test it again without the blocker.
+async fn test_with_fix(
+    client: &Client,
+    point_id: &PointId,
+    path: &str,
+    sql: &str,
+    stop: &mut Receiver<bool>,
+) -> Result<Outcome, Box<dyn Error>> {
+    let mut outcome = test_on_fork(client, point_id, path, sql, None, stop).await?;
+
+    if let Some(blocker) = &outcome.blocker {
+        let pid = blocker.pid.clone();
+        println!("  blocked. Trying again on a new fork, with pid {pid} ended first");
+        let retry = test_on_fork(client, point_id, path, sql, Some(&pid), stop).await?;
+        outcome.fix = Some(Fix { pid, verdict: retry.verdict, stuck: retry.stuck, sent: retry.sent });
+    }
     Ok(outcome)
 }
 
@@ -178,6 +213,7 @@ async fn test_migration(
     fork: &Fork<'_>,
     path: &str,
     sql: &str,
+    end_first: Option<&str>,
 ) -> Result<Outcome, Box<dyn Error>> {
     wait_for_pg(client, &fork.id).await?;
 
@@ -189,6 +225,12 @@ async fn test_migration(
         Some(ROTATE_SQL.to_string()),
     )
     .await?;
+
+    // Only ever on the fork: end the transaction that was in the way.
+    if let Some(pid) = end_first {
+        let pid: i32 = pid.parse()?;
+        ask(client, &fork.id, &format!("SELECT pg_terminate_backend({pid}, 5000);")).await?;
+    }
 
     let before = ask(client, &fork.id, SHAPE_SQL).await?;
 
@@ -282,6 +324,7 @@ async fn test_migration(
         sql: sql.to_string(),
         verdict,
         blocker,
+        fix: None,
         failure: (verdict == Verdict::Failed).then(|| err.trim().to_string()),
         waiting,
         stuck,
@@ -331,6 +374,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
         migrations.push((path, sql));
     }
 
+    // The first Ctrl+C asks us to stop and clean up. A second one quits at once.
+    let (stop_now, mut stop) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            println!("\nStopping. Deleting the fork and snapshot first...");
+            let _ = stop_now.send(true);
+        }
+        if tokio::signal::ctrl_c().await.is_ok() {
+            std::process::exit(130);
+        }
+    });
+
     let client = Client::from_env().await?;
     let machines = client.machines().list().await?;
     let prod = machines
@@ -350,7 +405,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let mut outcomes = Vec::new();
         for (path, sql) in &migrations {
             println!("→ {path}");
-            outcomes.push(test_on_fork(&client, &point.id, path, sql).await?);
+            outcomes.push(test_with_fix(&client, &point.id, path, sql, &mut stop).await?);
         }
         Ok::<_, Box<dyn Error>>(outcomes)
     }
@@ -367,6 +422,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         println!("\n{}: {}", o.file, o.verdict);
         if let Some(b) = &o.blocker {
             println!("  blocked by pid {}, open for {}, running: {}", b.pid, b.open_for, b.query);
+        }
+        if let Some(f) = &o.fix {
+            println!("  if pid {} is ended first: {}, {} of {} app queries stuck", f.pid, f.verdict, f.stuck, f.sent);
         }
         if let Some(f) = &o.failure {
             println!("  {f}");

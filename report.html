@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dryfork report</title>
+<style>
+:root{--page:#0b0d10;--sheet:#12151a;--panel:#171b21;--line:#2b323c;--ink:#fff;--soft:#d5dbe3;--accent:#4a89b8;--link:#8cc4ee;
+--ok:#4cc38a;--bad:#ff7b72;--warn:#e8b94a;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color-scheme:dark}
+*{box-sizing:border-box}
+html{background:var(--page)}
+body{margin:0;color:var(--ink);font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%}
+h1,h2,h3,p,dl,dd,ol{margin:0;padding:0}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+:focus-visible{outline:2px solid var(--link);outline-offset:2px}
+.sheet{max-width:1040px;margin:32px auto;background:var(--sheet);border:1px solid var(--line);border-radius:14px;padding:28px 32px 22px}
+header{display:flex;align-items:center;gap:14px}
+.logo{width:62px;height:62px;flex:none}
+h1{font-size:22px;line-height:1.2}
+.sub{color:var(--soft);font-size:14px}
+.when{margin-left:auto;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.when b{display:block}.when span{color:var(--soft);font-size:14px}
+.tabs{display:flex;gap:4px;margin:20px 0 0;border-bottom:1px solid var(--line);overflow-x:auto}
+.tabs button{padding:10px 14px;min-height:44px;white-space:nowrap;color:var(--soft);border-bottom:2px solid transparent;display:flex;align-items:center;gap:8px}
+.tabs button[aria-selected=true]{color:#fff;font-weight:600;border-color:var(--accent)}
+.rule{border-top:1px solid var(--line);margin-top:20px}
+.verdict{padding:26px 0 22px}
+.state{display:inline-flex;align-items:center;gap:7px;font-weight:650;white-space:nowrap}
+.state svg{width:16px;height:16px;flex:none}
+.SAFE{color:var(--ok)}.BLOCKED,.FAILED{color:var(--bad)}.SLOW,.UNKNOWN{color:var(--warn)}
+.verdict h2{font-size:28px;line-height:1.22;margin:4px 0 6px;text-wrap:balance}
+.verdict p{max-width:68ch;font-size:16px}
+code{font-family:var(--mono);font-size:.92em}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--line);border-radius:8px;background:var(--panel)}
+.stats div{padding:14px 18px;border-left:1px solid var(--line)}.stats div:first-child{border-left:0}
+.stats dt{color:var(--soft);font-size:14px}.stats dd{font-size:25px;font-weight:650;line-height:1.3}
+.two{display:grid;grid-template-columns:minmax(0,1.75fr) minmax(0,1fr);gap:16px;margin-top:16px}
+.half{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.one{grid-template-columns:minmax(0,1fr)}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:18px;min-width:0}
+.panel h3,.sec h3{font-size:16px;line-height:1.35}
+.panel>.hint,.sec>.hint{color:var(--soft);font-size:14px;margin-top:2px}
+.sec{margin-top:30px}
+.legend{display:flex;flex-wrap:wrap;gap:4px 18px;margin-top:10px;font-size:14px}
+.legend span{display:inline-flex;align-items:center;gap:7px}.legend i{width:11px;height:11px;border-radius:3px}
+.plot{margin-top:10px}.plot svg{display:block;width:100%;height:auto;overflow:visible}
+.plot text{fill:var(--soft);font-size:13px;font-family:inherit}.plot .strong{fill:#fff;font-weight:600}
+.pie{display:flex;flex-direction:column;align-items:center;gap:14px;margin-top:14px}
+.pie svg{width:164px;height:164px}
+.keys{width:100%;font-size:14px}.keys div{display:flex;align-items:center;gap:9px;padding:5px 0}
+.keys i{width:11px;height:11px;border-radius:3px;flex:none}.keys b{margin-left:auto;font-variant-numeric:tabular-nums}
+details{margin-top:12px;font-size:14px}summary{cursor:pointer;color:var(--link);padding:4px 0}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:6px 14px 6px 0;border-bottom:1px solid var(--line);font-weight:400}th{color:var(--soft)}
+.rows{margin-top:12px;border:1px solid var(--line);border-radius:8px;background:var(--panel)}
+.row{display:grid;grid-template-columns:150px 130px 1fr auto;gap:16px;align-items:center;width:100%;text-align:left;padding:15px 18px;border-top:1px solid var(--line)}
+.row:first-child{border-top:0}.row:hover{background:#1d232b}.row .go{color:var(--link);white-space:nowrap}
+.file{font-family:var(--mono);font-weight:600;overflow-wrap:anywhere}
+.facts{margin-top:10px}.facts div{display:flex;justify-content:space-between;gap:18px;padding:8px 0;border-top:1px solid var(--line)}
+.facts div:first-child{border-top:0}.facts dt{color:var(--soft);flex:none}.facts dd{text-align:right;overflow-wrap:anywhere}
+.next{margin:10px 0 0 20px}.next li{padding:4px 0 4px 4px}
+.checks{display:grid;grid-template-columns:1fr 1fr;gap:0 32px;margin-top:10px}
+.checks div{padding:12px 0;border-top:1px solid var(--line)}
+.checks dt{display:flex;justify-content:space-between;gap:12px;font-weight:600}.checks dt span{text-align:right}.checks dd{color:var(--soft);font-size:14px}
+.checks .w{color:var(--warn)}
+pre{margin:12px 0 0;padding:14px 16px;background:#0e1115;border:1px solid var(--line);border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.6 var(--mono)}
+.steps{list-style:none;display:grid;grid-template-columns:repeat(7,1fr);margin-top:18px}
+.steps li{position:relative;text-align:center;padding:0 5px}
+.steps li:not(:last-child)::after{content:"";position:absolute;top:16px;left:50%;width:100%;height:2px;background:var(--accent)}
+.steps i{position:relative;z-index:1;display:grid;place-items:center;width:34px;height:34px;margin:0 auto 8px;border-radius:50%;border:2px solid var(--accent);background:var(--sheet);font-style:normal;font-weight:600;font-size:14px}
+.steps b{display:block;font-size:14px;line-height:1.3}.steps span{display:block;color:var(--soft);font-size:13px;line-height:1.4;margin-top:3px}
+footer{margin-top:28px;padding-top:14px;border-top:1px solid var(--line);color:var(--soft);font-size:13px;display:flex;flex-wrap:wrap;gap:4px 18px}
+#tip{position:fixed;z-index:20;pointer-events:none;background:#05070a;border:1px solid #45505e;border-radius:6px;padding:8px 11px;font-size:13px;line-height:1.5;opacity:0;max-width:240px}
+#load{position:fixed;inset:0;z-index:50;background:var(--page);display:grid;place-items:center;transition:opacity .3s}
+#load.done{opacity:0;visibility:hidden;transition:opacity .3s,visibility 0s .3s}#load svg{width:190px;height:190px}
+#load .ring{animation:turn 5s linear infinite}@keyframes turn{to{transform:rotate(1turn)}}
+@media(max-width:760px){
+.sheet{margin:0;border:0;border-radius:0;padding:18px 16px 24px}
+.logo{width:52px;height:52px}h1{font-size:20px}.sub{font-size:13px;line-height:1.35}.when{font-size:14px}.when span{font-size:13px}
+.verdict{padding:20px 0 18px}.verdict h2{font-size:23px}
+.stats{grid-template-columns:1fr 1fr}.stats div{padding:12px 14px}.stats dd{font-size:21px}
+.stats div:nth-child(odd){border-left:0}.stats div:nth-child(n+3){border-top:1px solid var(--line)}
+.two,.half,.checks{grid-template-columns:minmax(0,1fr)}.panel{padding:16px 14px}
+.row{grid-template-columns:1fr auto;gap:4px 12px;padding:14px}.row .why{grid-column:1/-1}.row .go{grid-column:1/-1}
+.steps{grid-template-columns:1fr}.steps li{text-align:left;padding:0 0 18px 48px;min-height:52px}
+.steps i{position:absolute;left:0;top:0;margin:0}.steps li:not(:last-child)::after{left:16px;top:34px;width:2px;height:calc(100% - 34px)}
+.steps span{font-size:14px}}
+@media(prefers-reduced-motion:reduce){#load .ring{animation:none}}
+@media print{#load,.tabs,details{display:none}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}.panel,.sec{break-inside:avoid}}
+</style></head><body>
+<div id="load" role="status" aria-label="Opening report"><svg viewBox="-490 -490 980 980" aria-hidden="true"><g class="ring"><g stroke="#8a93a0" fill="none" stroke-linecap="round" stroke-linejoin="round"><g transform="rotate(15)"><path d="M0 -120V-300" stroke-width="14"/><path d="M-51 -422L0 -300L51 -422" stroke-width="10"/><circle cx="-59" cy="-440" r="19" stroke-width="9"/><circle cx="59" cy="-440" r="19" stroke-width="9"/></g><g transform="rotate(45)"><path d="M0 -120V-300" stroke-width="14"/><path d="M-51 -422L0 -300L51 -422" stroke-width="10"/><circle cx="-59" cy="-440" r="19" stroke-width="9"/><circle cx="59" cy="-440" r="19" stroke-width="9"/></g><g transform="rotate(75)"><path d="M0 -120V-300" stroke-width="14"/><path d="M-51 -422L0 -300L51 -422" stroke-width="10"/><circle cx="-59" cy="-440" r="19" stroke-width="9"/><circle cx="59" cy="-440" r="19" stroke-width="9"/></g><g transform="rotate(105)"><path d="M0 -120V-300" stroke-width="14"/><path d="M-51 -422L0 -300L51 -422" stroke-width="10"/><circle cx="-59" cy="-440" r="19" stroke-width="9"/><circle cx="59" cy="-440" r="19" stroke-width="9"/></g><g transform="rotate(135)"><path d="M0 -120V-300" stroke-width="14"/><path d="M-51 -422L0 -300L51 -422" stroke-width="10"/><circle cx="-59" cy="-440" r="19" stroke-width="9"/><circle cx="59" cy="-440" r="19" stroke-width="9"/></g><g transform="rotate(165)"><path d="M0 -120V-300" stroke-width="14"/><path d="M-51 -422L0 -300L51 -422" stroke-width="10"/><circle cx="-59" cy="-440" r="19" stroke-width="9"/><circle cx="59" cy="-440" r="19" stroke-width="9"/></g><g transform="rotate(195)"><path d="M0 -120V-300" stroke-width="14"/><path d="M-51 -422L0 -300L51 -422" stroke-width="10"/><circle cx="-59" cy="-440" r="19" stroke-width="9"/><circle cx="59" cy="-440" r="19" stroke-width="9"/></g><g transform="rotate(225)"><path d="M0 -120V-300" stroke-width="14"/><path d="M-51 -422L0 -300L51 -422" stroke-width="10"/><circle cx="-59" cy="-440" r="19" stroke-width="9"/><circle cx="59" cy="-440" r="19" stroke-width="9"/></g><g transform="rotate(255)"><path d="M0 -120V-300" stroke-width="14"/><path d="M-51 -422L0 -300L51 -422" stroke-width="10"/><circle cx="-59" cy="-440" r="19" stroke-width="9"/><circle cx="59" cy="-440" r="19" stroke-width="9"/></g><g transform="rotate(285)"><path d="M0 -120V-300" stroke-width="14"/><path d="M-51 -422L0 -300L51 -422" stroke-width="10"/><circle cx="-59" cy="-440" r="19" stroke-width="9"/><circle cx="59" cy="-440" r="19" stroke-width="9"/></g><g transform="rotate(315)"><path d="M0 -120V-300" stroke-width="14"/><path d="M-51 -422L0 -300L51 -422" stroke-width="10"/><circle cx="-59" cy="-440" r="19" stroke-width="9"/><circle cx="59" cy="-440" r="19" stroke-width="9"/></g><g transform="rotate(345)"><path d="M0 -120V-300" stroke-width="14"/><path d="M-51 -422L0 -300L51 -422" stroke-width="10"/><circle cx="-59" cy="-440" r="19" stroke-width="9"/><circle cx="59" cy="-440" r="19" stroke-width="9"/></g></g></g><path d="M-168 -160C-168 -200 -93 -228 0 -228S168 -200 168 -160V160C168 200 93 228 0 228S-168 200 -168 160Z" fill="#0b0d10" stroke="#0b0d10" stroke-width="36" stroke-linejoin="round"/><ellipse cy="-160" rx="168" ry="68" fill="#4a89b8"/><path d="M-168 -136C-168 -96 -93 -68 0 -68S168 -96 168 -136V-50C168 -10 93 18 0 18S-168 -10 -168 -50Z" fill="#e8ebf0"/><path d="M-168 -32C-168 8 -93 36 0 36S168 8 168 -32V54C168 94 93 122 0 122S-168 94 -168 54Z" fill="#e8ebf0"/><path d="M-168 72C-168 112 -93 140 0 140S168 112 168 72V158C168 198 93 226 0 226S-168 198 -168 158Z" fill="#e8ebf0"/></svg></div>
+<main class="sheet">
+<header><svg class="logo" viewBox="-490 -490 980 980" aria-hidden="true"><g stroke="#8a93a0" fill="none" stroke-linecap="round" stroke-linejoin="round"><g transform="rotate(15)"><path d="M0 -120V-300" stroke-width="14"/><path d="M-51 -422L0 -300L51 -422" stroke-width="10"/><circle cx="-59" cy="-440" r="19" stroke-width="9"/><circle cx="59" cy="-440" r="19" stroke-width="9"/></g><g transform="rotate(45)"><path d="M0 -120V-300" stroke-width="14"/><path d="M-51 -422L0 -300L51 -422" stroke-width="10"/><circle cx="-59" cy="-440" r="19" stroke-width="9"/><circle cx="59" cy="-440" r="19" stroke-width="9"/></g><g transform="rotate(75)"><path d="M0 -120V-300" stroke-width="14"/><path d="M-51 -422L0 -300L51 -422" stroke-width="10"/><circle cx="-59" cy="-440" r="19" stroke-width="9"/><circle cx="59" cy="-440" r="19" stroke-width="9"/></g><g transform="rotate(105)"><path d="M0 -120V-300" stroke-width="14"/><path d="M-51 -422L0 -300L51 -422" stroke-width="10"/><circle cx="-59" cy="-440" r="19" stroke-width="9"/><circle cx="59" cy="-440" r="19" stroke-width="9"/></g><g transform="rotate(135)"><path d="M0 -120V-300" stroke-width="14"/><path d="M-51 -422L0 -300L51 -422" stroke-width="10"/><circle cx="-59" cy="-440" r="19" stroke-width="9"/><circle cx="59" cy="-440" r="19" stroke-width="9"/></g><g transform="rotate(165)"><path d="M0 -120V-300" stroke-width="14"/><path d="M-51 -422L0 -300L51 -422" stroke-width="10"/><circle cx="-59" cy="-440" r="19" stroke-width="9"/><circle cx="59" cy="-440" r="19" stroke-width="9"/></g><g transform="rotate(195)"><path d="M0 -120V-300" stroke-width="14"/><path d="M-51 -422L0 -300L51 -422" stroke-width="10"/><circle cx="-59" cy="-440" r="19" stroke-width="9"/><circle cx="59" cy="-440" r="19" stroke-width="9"/></g><g transform="rotate(225)"><path d="M0 -120V-300" stroke-width="14"/><path d="M-51 -422L0 -300L51 -422" stroke-width="10"/><circle cx="-59" cy="-440" r="19" stroke-width="9"/><circle cx="59" cy="-440" r="19" stroke-width="9"/></g><g transform="rotate(255)"><path d="M0 -120V-300" stroke-width="14"/><path d="M-51 -422L0 -300L51 -422" stroke-width="10"/><circle cx="-59" cy="-440" r="19" stroke-width="9"/><circle cx="59" cy="-440" r="19" stroke-width="9"/></g><g transform="rotate(285)"><path d="M0 -120V-300" stroke-width="14"/><path d="M-51 -422L0 -300L51 -422" stroke-width="10"/><circle cx="-59" cy="-440" r="19" stroke-width="9"/><circle cx="59" cy="-440" r="19" stroke-width="9"/></g><g transform="rotate(315)"><path d="M0 -120V-300" stroke-width="14"/><path d="M-51 -422L0 -300L51 -422" stroke-width="10"/><circle cx="-59" cy="-440" r="19" stroke-width="9"/><circle cx="59" cy="-440" r="19" stroke-width="9"/></g><g transform="rotate(345)"><path d="M0 -120V-300" stroke-width="14"/><path d="M-51 -422L0 -300L51 -422" stroke-width="10"/><circle cx="-59" cy="-440" r="19" stroke-width="9"/><circle cx="59" cy="-440" r="19" stroke-width="9"/></g></g><path d="M-168 -160C-168 -200 -93 -228 0 -228S168 -200 168 -160V160C168 200 93 228 0 228S-168 200 -168 160Z" fill="#12151a" stroke="#12151a" stroke-width="36" stroke-linejoin="round"/><ellipse cy="-160" rx="168" ry="68" fill="#4a89b8"/><path d="M-168 -136C-168 -96 -93 -68 0 -68S168 -96 168 -136V-50C168 -10 93 18 0 18S-168 -10 -168 -50Z" fill="#e8ebf0"/><path d="M-168 -32C-168 8 -93 36 0 36S168 8 168 -32V54C168 94 93 122 0 122S-168 94 -168 54Z" fill="#e8ebf0"/><path d="M-168 72C-168 112 -93 140 0 140S168 112 168 72V158C168 198 93 226 0 226S-168 198 -168 158Z" fill="#e8ebf0"/></svg><div><h1>Dryfork</h1><div class="sub">Tests database migrations on a live copy of production</div><div class="sub">Built with Rust on <b>virtax</b></div></div><div class="when" id="when"></div></header>
+<nav id="nav"></nav><div id="view"></div>
+<section class="sec"><h3>How this test ran</h3><ol class="steps" id="steps"></ol></section>
+<footer id="foot"></footer>
+</main><div id="tip"></div>
+<script id="data" type="application/json">{"date":"26 Dec 2026","db_size":"146 MB","footer":["Source: prod","Snapshot: pnt_2e8d6130d9864b485f79","Migrations ran as: postgres","Migrations ran on copies, never on production"],"migration_starts":1,"migrations":[{"blocker":null,"checks":[{"name":"Table rewrite","note":"No existing table was rewritten.","value":"No"},{"name":"Undo script","note":"Add `slow.down.sql` so you can reverse this quickly.","value":"None found","warn":true}],"duration":3.045546,"error":null,"file":"slow.sql","finished":true,"freeze":2.5,"growth":"None","headline":"`slow.sql` works, but it freezes the app","next":["Split it into smaller steps, or run it when the app is quiet.","Run Dryfork again after you change it."],"reason":"It finished, but 23 app queries were stuck while it ran.","sent":65,"sql":"BEGIN; ALTER TABLE orders ADD COLUMN phone text; SELECT pg_sleep(3); COMMIT;","stuck":23,"verdict":"SLOW","waiting":[0,0,0,0,5,9,13,21,23,0,0,0,0,0,0,0,0]},{"blocker":null,"checks":[{"name":"Table rewrite","note":"The migration did not finish, so this could not be measured.","value":"Not known","warn":true},{"name":"Undo script","note":"Add `broken.down.sql` so you can reverse this quickly.","value":"None found","warn":true}],"duration":0.007426,"error":"psql:\u003cstdin>:1: ERROR:  relation \"ordrs\" does not exist","file":"broken.sql","finished":false,"freeze":0.0,"growth":"None","headline":"`broken.sql` does not work","next":["Fix the error, then run Dryfork again."],"reason":"Postgres refused it, so it would fail on production too.","sent":48,"sql":"ALTER TABLE ordrs ADD COLUMN x int;","stuck":0,"verdict":"FAILED","waiting":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}],"sample_every":0.5,"steps":[["Snapshot","virtax saves the whole running machine"],["Fork","virtax copies it with its locks still held"],["Isolate","No network access out"],["New password","Not shared with production"],["Migrate","Stops after a 5 s lock wait"],["Verdict","Names whatever blocks it"],["Clean up","Every copy is deleted"]],"time":"17:06 UTC"}</script>
+<script>
+(function(){
+var D=JSON.parse(document.getElementById("data").textContent),M=D.migrations,$=function(i){return document.getElementById(i)};
+var COL=["#3987e5","#d95926","#199e70","#c98500"],STUCK="#e5534b",FINE="#64748b";
+M.forEach(function(m,i){m.col=COL[i%4]});
+function e(s){return String(s).replace(/[&<>"']/g,function(c){return"&#"+c.charCodeAt(0)+";"})}
+function md(s){return e(s).replace(/`([^`]+)`/g,"<code>$1</code>")}
+function sum(a,k){return a.reduce(function(t,m){return t+m[k]},0)}
+function sec(n){return n<.01&&n>0?"<0.01 s":(n<1&&n>0?n.toFixed(2):n.toFixed(1))+" s"}
+function plural(n,w){return n+" "+w+(n===1?"":"s")}
+function state(v){var p=v==="SAFE"?'<path d="M4.6 8.3l2.3 2.3 4.6-5"/>':v==="SLOW"||v==="UNKNOWN"?'<path d="M8 4.5v4.3M8 11.3v.1"/>':'<path d="M5.4 5.4l5.2 5.2M10.6 5.4l-5.2 5.2"/>';
+return'<span class="state '+e(v)+'"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="7"/>'+p+'</svg>'+e(v.charAt(0)+v.slice(1).toLowerCase())+'</span>'}
+function stats(a){return'<dl class="stats">'+a.map(function(x){return"<div><dt>"+e(x[0])+"</dt><dd>"+e(x[1])+"</dd></div>"}).join("")+"</dl>"}
+/* bar chart */
+var plotted=[];
+function peak(m){return Math.max.apply(null,m.waiting)}
+function bars(ms){
+ plotted=ms.slice().sort(function(a,b){return b.stuck-a.stuck}).slice(0,4);
+ var phone=innerWidth<=760,W=phone?340:600,H=phone?230:262,L=34,R=6,T=24,B=40,step=D.sample_every,n=plotted[0].waiting.length;
+ var top=Math.max.apply(null,plotted.map(peak)),u=top<=5?1:top<=10?2:top<=25?5:top<=50?10:Math.ceil(top/50)*10,mx=Math.max(u*5,Math.ceil(top/u)*u);
+ var band=(W-L-R)/n,show=plotted.filter(peak),k=show.length||1,gap=band*.22,bw=(band-gap)/k,Y=function(v){return H-B-v/mx*(H-T-B)};
+ var s='<svg viewBox="0 0 '+W+" "+H+'" role="img" aria-label="Queries waiting over time. Highest: '+top+'">';
+ for(var g=0;g<=mx;g+=u)s+='<path d="M'+L+" "+Y(g)+"H"+(W-R)+'" stroke="#2b323c"/><text x="'+(L-8)+'" y="'+(Y(g)+4)+'" text-anchor="end">'+g+"</text>";
+ s+='<rect id="cross" x="'+L+'" y="'+T+'" width="'+band+'" height="'+(H-T-B)+'" fill="#fff" opacity=".09" visibility="hidden"/>';
+ for(var i=0;i<n;i++){var t=i*step;if(t%(phone?2:1)===0)s+='<text x="'+(L+band*(i+.5))+'" y="'+(H-B+20)+'" text-anchor="middle">'+t+"s</text>"}
+ s+='<text x="'+(L+W-R)/2+'" y="'+(H-2)+'" text-anchor="middle">Seconds since the test began</text>';
+ var sx=L+band*(D.migration_starts/step+.5);
+ s+='<path d="M'+sx+" "+T+"V"+(H-B)+'" stroke="#8b97a6" stroke-dasharray="3 4"/><text x="'+sx+'" y="'+(T-9)+'" text-anchor="middle">Migration starts</text>';
+ show.forEach(function(m,j){var hi=peak(m);m.waiting.forEach(function(v,i){if(!v)return;var x=L+band*i+gap/2+bw*j,w=Math.max(1,bw-(k>1?1:0)),y=Y(v),r=Math.min(3,w/2,H-B-y);
+  s+='<path d="M'+x+" "+(H-B)+"V"+(y+r)+"q0 "+-r+" "+r+" "+-r+"h"+(w-2*r)+"q"+r+" 0 "+r+" "+r+"V"+(H-B)+'z" fill="'+m.col+'"/>';
+  if(v===hi&&i===m.waiting.indexOf(hi))s+='<text class="strong" x="'+(x+w/2)+'" y="'+(y-7)+'" text-anchor="middle">'+hi+"</text>"})});
+ if(!top)s+='<text class="strong" x="'+(L+W-R)/2+'" y="'+(T+(H-T-B)/2)+'" text-anchor="middle" style="font-size:15px">No query had to wait</text>';
+ s+='<rect id="hit" x="'+L+'" y="'+T+'" width="'+(W-L-R)+'" height="'+(H-T-B)+'" fill="transparent"/></svg>';
+ var lg=ms.length>1?'<div class="legend">'+plotted.map(function(m){return'<span><i style="background:'+m.col+'"></i>'+e(m.file)+(peak(m)?"":" (none stuck)")+"</span>"}).join("")+"</div>":"";
+ var tb='<details><summary>See the numbers</summary><div class="scroll"><table><tr><th>Second</th>'+plotted.map(function(m){return"<th>"+e(m.file)+"</th>"}).join("")+"</tr>";
+ for(var q=0;q<n;q++)tb+="<tr><td>"+(q*step).toFixed(1)+"</td>"+plotted.map(function(m){return"<td>"+m.waiting[q]+"</td>"}).join("")+"</tr>";
+ return'<div class="panel"><h3>App queries stuck waiting</h3><p class="hint">Counted every half second while the migration runs.'+(ms.length>4?" Showing the four worst.":"")+"</p>"+lg+'<div class="plot" data-b="'+band+'" data-n="'+n+'">'+s+"</div>"+tb+"</table></div></details></div>"}
+function pie(ms){var all=sum(ms,"sent"),st=sum(ms,"stuck"),c=2*Math.PI*42,f=all?st/all:0,gap=f>0&&f<1?1.6:0,pc=f>0&&f<.01?"<1%":Math.round(f*100)+"%";
+ function arc(col,from,len,label){return len<=0?"":'<circle data-tip="'+e(label)+'" cx="60" cy="60" r="42" fill="none" stroke="'+col+'" stroke-width="17" stroke-dasharray="'+Math.max(.5,len*c-gap)+" "+c+'" stroke-dashoffset="'+(-from*c)+'" transform="rotate(-90 60 60)"/>'}
+ return'<div class="panel"><h3>Share of queries that got stuck</h3><p class="hint">'+(ms.length>1?(ms.length===2?"Across both tests":"Across all "+ms.length+" tests"):"During this test")+'</p><div class="pie"><svg viewBox="0 0 120 120" role="img" aria-label="'+st+" of "+all+' queries got stuck">'+arc(STUCK,0,f,st+" stuck")+arc(FINE,f,1-f,(all-st)+" answered normally")+'<text x="60" y="62" text-anchor="middle" fill="#fff" font-size="21" font-weight="650">'+pc+'</text><text x="60" y="76" text-anchor="middle" fill="#d5dbe3" font-size="10.5">stuck</text></svg><div class="keys"><div><i style="background:'+STUCK+'"></i>Stuck behind the migration<b>'+st+'</b></div><div><i style="background:'+FINE+'"></i>Answered normally<b>'+(all-st)+"</b></div></div></div></div>"}
+function overview(){var ok=M.filter(function(m){return m.verdict==="SAFE"}),no=M.filter(function(m){return m.verdict!=="SAFE"});
+ var h=ok.length===M.length?"All "+M.length+" migrations are safe to run":ok.length?ok.length+" of "+M.length+" migrations "+(ok.length===1?"is":"are")+" safe to run":"None of these migrations are safe to run yet";
+ var p=(ok.length?"Run "+ok.map(function(m){return"`"+m.file+"`"}).join(", ")+". ":"")+(no.length?"Hold "+no.map(function(m){return"`"+m.file+"`"}).join(", ")+" for now.":"");
+ return'<section class="verdict"><h2>'+h+"</h2><p>"+md(p)+"</p></section>"+stats([["Safe to run",ok.length+" of "+M.length],["Queries stuck",sum(M,"stuck")],["Longest freeze",sec(Math.max.apply(null,M.map(function(m){return m.freeze})))],["Database size",D.db_size]])+'<div class="two">'+bars(M)+pie(M)+'</div><section class="sec"><h3>Migrations</h3><p class="hint">Each one was tested on its own copy, from the same moment in time.</p><div class="rows">'+M.map(function(m,i){return'<button class="row" data-go="'+i+'"><span class="file">'+e(m.file)+"</span>"+state(m.verdict)+'<span class="why">'+md(m.reason)+'</span><span class="go">Open report</span></button>'}).join("")+"</div></section>"}
+function detail(m){var b=m.blocker,er=m.error;
+ var left=b?'<div class="panel"><h3>What is blocking it</h3><dl class="facts">'+[["Process","pid "+b.pid],["App",b.app],["Open for",b.open_for],["Holding",b.holds+" on "+b.table],["Last query",b.query]].map(function(x){return"<div><dt>"+x[0]+"</dt><dd>"+(x[0]==="Last query"?"<code>"+e(x[1])+"</code>":e(x[1]))+"</dd></div>"}).join("")+"</dl></div>":er?'<div class="panel"><h3>What Postgres said</h3><pre>'+e(er)+"</pre></div>":"";
+ var nx='<div class="panel"><h3>What to do next</h3><ol class="next">'+m.next.map(function(x){return"<li>"+md(x)+"</li>"}).join("")+"</ol></div>";
+ return'<section class="verdict">'+state(m.verdict)+"<h2>"+md(m.headline)+"</h2><p>"+md(m.reason)+"</p></section>"+stats([[m.finished?"Migration took":m.error?"Failed after":"Gave up after",sec(m.duration)],["Queries stuck",m.stuck+" of "+m.sent],["App frozen for",sec(m.freeze)],["Database growth",m.growth]])+'<div class="two">'+bars([m])+pie([m])+'</div><div class="two'+(left?" half":" one")+'">'+left+nx+'</div><section class="sec"><h3>Easy to forget</h3><p class="hint">Worth a look before you run this on production.</p><dl class="checks">'+m.checks.map(function(c){return"<div><dt>"+e(c.name)+'<span class="'+(c.warn?"w":"")+'">'+e(c.value)+"</span></dt><dd>"+md(c.note)+"</dd></div>"}).join("")+'</dl></section><section class="sec"><h3>The SQL that was tested</h3><pre>'+e(m.sql)+"</pre></section>"}
+var cur=-1;
+function show(i,push){cur=i;$("view").innerHTML=i<0?overview():detail(M[i]);
+ [].forEach.call(document.querySelectorAll("[role=tab]"),function(t){t.setAttribute("aria-selected",+t.dataset.go===i)});
+ document.title=(i<0?"":M[i].file+" - ")+"Dryfork report";if(push){try{history.replaceState(null,"",i<0?"#":"#"+encodeURIComponent(M[i].file))}catch(x){}scrollTo(0,0)}
+ var hit=$("hit"),pl=document.querySelector(".plot");hit.onpointermove=hit.onpointerdown=function(ev){var r=hit.getBoundingClientRect(),n=+pl.dataset.n,ix=Math.max(0,Math.min(n-1,Math.floor((ev.clientX-r.left)/r.width*n)));
+  $("cross").setAttribute("visibility","visible");$("cross").setAttribute("transform","translate("+ix*pl.dataset.b+" 0)");
+  tip(ev,"<b>"+(ix*D.sample_every).toFixed(1)+" s</b><br>"+plotted.map(function(m){return e(m.file)+": "+m.waiting[ix]+" waiting"}).join("<br>"))};
+ hit.onpointerleave=function(){$("cross").setAttribute("visibility","hidden");$("tip").style.opacity=0}}
+function tip(ev,h){var t=$("tip");t.innerHTML=h;t.style.opacity=1;t.style.left=Math.max(8,Math.min(innerWidth-t.offsetWidth-8,ev.clientX+14))+"px";t.style.top=Math.max(8,ev.clientY-t.offsetHeight-12)+"px"}
+document.addEventListener("pointerover",function(ev){var c=ev.target.closest&&ev.target.closest("[data-tip]");if(c)tip(ev,e(c.dataset.tip));else if(ev.target.id!=="hit")$("tip").style.opacity=0});
+document.addEventListener("click",function(ev){var b=ev.target.closest("[data-go]");if(b)show(+b.dataset.go,true)});
+$("when").innerHTML="<b>"+e(D.date)+"</b><span>"+e(D.time)+"</span>";
+if(M.length>1){$("nav").innerHTML='<div class="tabs" role="tablist" aria-label="Reports"><button role="tab" data-go="-1">Overview</button>'+M.map(function(m,i){return'<button role="tab" data-go="'+i+'">'+e(m.file)+"</button>"}).join("")+"</div>"}else $("nav").innerHTML='<div class="rule"></div>';
+$("steps").innerHTML=D.steps.map(function(s,i){return"<li><i>"+(i+1)+"</i><b>"+e(s[0])+"</b><span>"+e(s[1])+"</span></li>"}).join("");
+$("foot").innerHTML=D.footer.map(function(f){return"<span>"+e(f)+"</span>"}).join("");
+function pick(){var h="";try{h=decodeURIComponent(location.hash.slice(1))}catch(x){}var i=M.findIndex(function(m){return m.file===h});show(M.length===1?0:i)}
+pick();addEventListener("hashchange",pick);var small=innerWidth<=760;addEventListener("resize",function(){if(small!==(innerWidth<=760)){small=!small;show(cur)}});
+setTimeout(function(){$("load").className="done"},900);
+})();
+</script></body></html>

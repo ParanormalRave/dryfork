@@ -14,8 +14,9 @@ from the same snapshot, while normal app queries were running.
 
 | Migration | On a normal `pg_dump` copy | Dryfork | App queries stuck |
 |---|---|---|---|
-| `ALTER TABLE orders ADD COLUMN phone text` | Passes | **BLOCKED** | 50 of 74 |
-| `CREATE TABLE order_notes (...)` | Not tested | **SAFE** | 0 of 73 |
+| `ALTER TABLE orders ADD COLUMN phone text` | Passes | **BLOCKED** | 49 of 72 |
+| The same change, with the blocker ended first on a second fork | Not tested | **SAFE** | 0 of 60 |
+| `CREATE TABLE order_notes (...)` | Not tested | **SAFE** | 0 of 61 |
 
 See the [full report from this run](docs/sample-report.html) (download it and
 open it in a browser).

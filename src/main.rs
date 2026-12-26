@@ -48,13 +48,7 @@ async fn run(
 /// Wait until Postgres inside the machine answers a trivial query.
 async fn wait_for_pg(client: &Client, id: &MachineId) -> Result<(), Box<dyn Error>> {
     for _ in 0..30 {
-        let (code, _, _) = run(
-            client,
-            id,
-            &["psql", "-U", "postgres", "-tAc", "select 1"],
-            None,
-        )
-        .await?;
+        let (code, _, _) = run(client, id, &["psql", "-U", "postgres", "-tAc", "select 1"], None).await?;
         if code == 0 {
             return Ok(());
         }
@@ -63,11 +57,12 @@ async fn wait_for_pg(client: &Client, id: &MachineId) -> Result<(), Box<dyn Erro
     Err("Postgres never answered in the fork".into())
 }
 
+// Finds what is blocking the migration's ALTER, while it waits.
+const BLOCKER_SQL: &str = "SELECT bl.pid, coalesce((now() - bl.xact_start)::text, '?'), left(regexp_replace(bl.query, '\\s+', ' ', 'g'), 60) FROM pg_stat_activity act JOIN LATERAL unnest(pg_blocking_pids(act.pid)) AS b(pid) ON true JOIN pg_stat_activity bl ON bl.pid = b.pid WHERE act.query ILIKE '%alter table%' AND act.pid <> pg_backend_pid();";
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
-    let path = std::env::args()
-        .nth(1)
-        .ok_or("usage: dryfork <migration.sql>")?;
+    let path = std::env::args().nth(1).ok_or("usage: dryfork <migration.sql>")?;
     let sql = std::fs::read_to_string(&path)?;
     println!("Testing migration: {path}");
 
@@ -95,10 +90,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
         other => return Err(format!("the fork did not start: {other:?}").into()),
     };
     println!("Forked prod into {}", fork.id);
-
-    // Run the migration on the fork, behind a 5-second lock timeout
     wait_for_pg(&client, &fork.id).await?;
-    let (code, _out, err) = run(
+
+    // Run the migration and, at the same time, watch for what blocks it.
+    let migration = run(
         &client,
         &fork.id,
         &[
@@ -108,8 +103,20 @@ async fn main() -> Result<(), Box<dyn Error>> {
             "-f", "-",
         ],
         Some(sql),
-    )
-    .await?;
+    );
+    let watcher = async {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        run(
+            &client,
+            &fork.id,
+            &["psql", "-U", "postgres", "-d", "postgres", "-tA", "-F", "|", "-c", BLOCKER_SQL],
+            None,
+        )
+        .await
+    };
+    let (migration, watcher) = tokio::join!(migration, watcher);
+    let (code, _out, err) = migration?;
+    let (_, blockers, _) = watcher?;
 
     // Verdict
     println!("\n----------------------------------------");
@@ -117,6 +124,19 @@ async fn main() -> Result<(), Box<dyn Error>> {
         println!("VERDICT: SAFE — the migration ran without blocking.");
     } else if err.to_lowercase().contains("lock timeout") {
         println!("VERDICT: BLOCKED — the migration waited on a lock and timed out.");
+        let rows: Vec<&str> = blockers.lines().filter(|l| !l.trim().is_empty()).collect();
+        if rows.is_empty() {
+            println!("(could not identify the blocker in time)");
+        } else {
+            println!("It was blocked by:");
+            for row in rows {
+                let f: Vec<&str> = row.split('|').collect();
+                let pid = f.first().copied().unwrap_or("?");
+                let age = f.get(1).copied().unwrap_or("?");
+                let query = f.get(2).copied().unwrap_or("?");
+                println!("  - pid {pid}, transaction open for {age}, running: {query}");
+            }
+        }
         println!("This migration would stall production right now.");
     } else {
         println!("VERDICT: FAILED — the migration errored.");

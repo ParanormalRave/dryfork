@@ -1,4 +1,3 @@
-cat > README.md <<'EOF'
 # Dryfork
 
 **Test a database migration against what production is doing *right now* — open
@@ -80,17 +79,77 @@ Work in progress. What runs today, and what is next:
 - [ ] Run a migration file on the fork and report SAFE / BLOCKED / INCONCLUSIVE
 - [ ] Drive realistic query load during the migration and record what gets
       blocked, for how long
-- [ ] Fork the same point twice and compare two migration strategies
-      side by side
+- [ ] Fork the same point twice and compare two migration strategies side by side
 - [ ] HTML report and run history
 
 ## What makes it different
 
 Other virtax entries fork Postgres and keep its warm cache, or run a migration
 on a branch and diff the result. Dryfork's focus is narrower and, as far as we
-have found, unclaimed: **the collision between a migration and production's
-live locks.** It keeps the inherited transactions that other tools close, and
-reports the blocking those transactions cause — the thing that actually takes
-apps down.
+have found, unclaimed: **the collision between a migration and production's live
+locks.** It keeps the inherited transactions that other tools close, and reports
+the blocking those transactions cause — the thing that actually takes apps down.
 
 ## Architecture
+
+```
+          your laptop / CI
+                │  dryfork <migration.sql>
+                ▼
+        ┌───────────────┐   virtax Rust SDK
+        │   Dryfork     │──────────────┐
+        │   (Rust CLI)  │              │
+        └───────────────┘              ▼
+                                ┌──────────────┐
+                                │ virtax (KVM) │
+          prod network  ┌───────┴───┐   fork network (egress: none)
+                         │  prod PG  │   ┌───────────────┐
+                         │ (running) │──▶│  forked PG     │
+                         └───────────┘   │ same memory,   │
+                                         │ same locks     │
+                                         └───────────────┘
+```
+
+Secrets (the virtax operator key, the Postgres password) are held in Envi and
+injected at run time with `envi run`; they are never written to this repo.
+
+## Security
+
+Dryfork runs other people's SQL by design, so its own safety is part of the
+design, not an afterthought:
+
+- **Isolated forks.** Each fork runs on its own virtax network with outbound
+  traffic blocked from the moment it starts, so a fork can never reach
+  production, send mail, or call out.
+- **Migrations run on forks only.** The tool never runs a migration against the
+  production machine.
+- **No superuser.** Migrations run as a role that owns the tables but is not a
+  Postgres superuser, so a hostile migration cannot reach the shell through
+  `COPY ... TO PROGRAM`.
+- **No shell string building.** User input is passed as arguments, never
+  concatenated into a shell command.
+- **Short-lived forks.** Each fork has an owner and an expiry and is deleted
+  after the test; a cap limits how many run at once.
+- **Secrets stay out of Git.** The virtax key and database passwords live in
+  Envi, not in this repository or its history.
+
+## Running it
+
+Requires Rust 1.100+, a virtax cluster, and a running machine named `prod`.
+
+    # secrets come from Envi, not from a .env file
+    export VIRTAX_API=<your cluster address>
+    envi run -- cargo run
+
+Setting up a `prod` machine with sample data, and the full demo, are described in
+`docs/` (coming as the tool grows).
+
+## Built during the hackathon
+
+Everything in this repository was written during the virtax Holiday Hackathon. It
+builds on the virtax Rust SDK (`virtax` on crates.io) and Tokio, and uses Envi
+for secret management. No earlier code was carried in.
+
+## License
+
+MIT

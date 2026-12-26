@@ -148,6 +148,37 @@ Requires Rust 1.100+, a virtax cluster, and a running machine named `prod`.
 
 Setting up a `prod` machine with sample data, and the full demo, are described in
 `docs/` (coming as the tool grows).
+## Project structure
+
+```
+dryfork/
+├── src/
+│   ├── main.rs
+│   ├── fork.rs
+│   ├── verdict.rs
+│   ├── report.rs
+│   └── report.html
+├── examples/
+│   ├── bad.sql
+│   └── good.sql
+├── load.sql
+├── Cargo.toml
+└── Cargo.lock
+```
+
+| File | What it does |
+|---|---|
+| `src/main.rs` | Runs the whole test: snapshots production, tests each migration on its own fork, measures the stuck queries, and prints the results. |
+| `src/fork.rs` | Creates and destroys a fork. Each fork owns its virtax machine and network. |
+| `src/verdict.rs` | Decides SAFE, SLOW, BLOCKED, FAILED or UNKNOWN from what was measured. |
+| `src/report.rs` | Turns the results into data and writes `report.html`. |
+| `src/report.html` | The report page design. It is built into the program when it compiles. |
+| `examples/bad.sql` | Adds a column to `orders`. Blocked while another transaction is using the table. |
+| `examples/good.sql` | Creates a new table, so it does not wait for `orders`. |
+| `load.sql` | The normal app query sent while a migration runs. Change it to match your own app. |
+| `Cargo.toml`, `Cargo.lock` | The Rust dependencies and their exact versions. |
+
+Run the tests with `cargo test`. They do not need virtax or a database.
 
 ## Built during the hackathon
 

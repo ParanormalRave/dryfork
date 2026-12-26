@@ -1,4 +1,5 @@
 mod fork;
+mod report;
 mod verdict;
 
 use std::error::Error;
@@ -60,7 +61,31 @@ async fn wait_for_pg(client: &Client, id: &MachineId) -> Result<(), Box<dyn Erro
     Err("Postgres never answered in the fork".into())
 }
 
-const BLOCKER_SQL: &str = "SELECT bl.pid, coalesce((now() - bl.xact_start)::text, '?'), left(regexp_replace(bl.query, '\\s+', ' ', 'g'), 60) FROM pg_stat_activity act JOIN LATERAL unnest(pg_blocking_pids(act.pid)) AS b(pid) ON true JOIN pg_stat_activity bl ON bl.pid = b.pid WHERE act.application_name = 'dryfork_mig';";
+/// Who is blocking the migration, which lock it wants, and which table they are fighting over.
+const BLOCKER_SQL: &str = "
+SELECT bl.pid,
+       coalesce(nullif(bl.application_name, ''), 'unknown'),
+       coalesce(date_trunc('second', now() - bl.xact_start)::text, 'unknown'),
+       coalesce((SELECT string_agg(h.mode, ', ') FROM pg_locks h
+                 WHERE h.pid = bl.pid AND h.granted AND h.relation = w.relation), 'a lock'),
+       coalesce(w.relation::regclass::text, 'unknown'),
+       w.mode,
+       left(regexp_replace(bl.query, '\\s+', ' ', 'g'), 120)
+FROM pg_stat_activity mig
+JOIN pg_locks w ON w.pid = mig.pid AND NOT w.granted
+JOIN LATERAL unnest(pg_blocking_pids(mig.pid)) AS b(pid) ON true
+JOIN pg_stat_activity bl ON bl.pid = b.pid
+WHERE mig.application_name = 'dryfork_mig'
+ORDER BY bl.xact_start LIMIT 1;";
+
+/// Database size, then every table with the file it is stored in. A new file means a rewrite.
+const SHAPE_SQL: &str = "
+SELECT pg_database_size(current_database());
+SELECT c.oid || ' ' || c.relfilenode FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind = 'r' AND n.nspname NOT IN ('pg_catalog', 'information_schema');";
+
+const SOURCE_SQL: &str = "SELECT pg_size_pretty(pg_database_size(current_database())), to_char(now(), 'DD Mon YYYY'), to_char(now(), 'HH24:MI TZ');";
 
 const ROTATE_SQL: &str = "SELECT 'df_' || replace(gen_random_uuid()::text, '-', '') AS newpw \\gset\nALTER ROLE postgres PASSWORD :'newpw';";
 
@@ -70,23 +95,76 @@ const LOAD_SQL: &str = include_str!("../load.sql");
 /// Counts how many of those queries are stuck behind a lock. Repeats 17 times, every half second.
 const WAITING_SQL: &str = "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'pgbench' AND wait_event_type = 'Lock' \\watch i=0.5 c=17\n";
 
-/// The result of testing one migration on one fork.
+/// The open transaction that stands in the way.
+struct Blocker {
+    pid: String,
+    app: String,
+    open_for: String,
+    holds: String,
+    table: String,
+    wants: String,
+    query: String,
+}
+
+/// Everything we learned from testing one migration.
 struct Outcome {
-    label: String,
+    file: String,
+    sql: String,
     verdict: Verdict,
-    blocker: Option<String>,
+    blocker: Option<Blocker>,
     failure: Option<String>,
+    waiting: Vec<u32>,
+    stuck: u32,
+    sent: u32,
+    seconds: f64,
+    growth: String,
+    rewritten: Option<usize>,
+    has_undo: bool,
+}
+
+/// Run a read-only query and return its rows as plain text.
+async fn ask(client: &Client, id: &MachineId, sql: &str) -> Result<String, Box<dyn Error>> {
+    let command = ["psql", "-U", "postgres", "-d", "postgres", "-tA", "-F", "|", "-c", sql];
+    let (code, out, err) = run(client, id, &command, None).await?;
+    if code != 0 {
+        return Err(format!("query failed: {}", err.trim()).into());
+    }
+    Ok(out)
+}
+
+/// Read the output of SHAPE_SQL: the size first, then one line per table.
+fn read_shape(text: &str) -> (i64, Vec<&str>) {
+    let mut lines = text.lines();
+    let size = lines.next().and_then(|l| l.trim().parse().ok()).unwrap_or(0);
+    (size, lines.collect())
+}
+
+/// Tables that still exist but are now stored in a different file.
+fn count_rewrites(before: &[&str], after: &[&str]) -> usize {
+    let table = |line: &str| line.split(' ').next().unwrap_or("").to_string();
+    before
+        .iter()
+        .filter(|old| !after.contains(old) && after.iter().any(|new| table(new) == table(old)))
+        .count()
+}
+
+/// Add up the "Time: 12.3 ms" lines that psql prints.
+fn read_seconds(out: &str) -> f64 {
+    out.lines()
+        .filter_map(|l| l.strip_prefix("Time: ")?.split(' ').next()?.parse::<f64>().ok())
+        .sum::<f64>()
+        / 1000.0
 }
 
 /// Make a fork, test one migration on it, and always delete the fork afterwards.
 async fn test_on_fork(
     client: &Client,
     point_id: &PointId,
-    label: &str,
+    path: &str,
     sql: &str,
 ) -> Result<Outcome, Box<dyn Error>> {
-    let fork = Fork::create(client, point_id, label).await?;
-    let result = test_migration(client, &fork, label, sql).await;
+    let fork = Fork::create(client, point_id, &label_of(path)).await?;
+    let result = test_migration(client, &fork, path, sql).await;
     let cleaned = fork.destroy().await;
 
     let outcome = result?;
@@ -98,7 +176,7 @@ async fn test_on_fork(
 async fn test_migration(
     client: &Client,
     fork: &Fork<'_>,
-    label: &str,
+    path: &str,
     sql: &str,
 ) -> Result<Outcome, Box<dyn Error>> {
     wait_for_pg(client, &fork.id).await?;
@@ -111,6 +189,8 @@ async fn test_migration(
         Some(ROTATE_SQL.to_string()),
     )
     .await?;
+
+    let before = ask(client, &fork.id, SHAPE_SQL).await?;
 
     // 1. Normal app traffic: 10 queries a second for 8 seconds.
     let load = run(
@@ -143,6 +223,7 @@ async fn test_migration(
                 "-v", "ON_ERROR_STOP=1",
                 "-c", "SET application_name = 'dryfork_mig'",
                 "-c", "SET lock_timeout = '5s'",
+                "-c", "\\timing on",
                 "-f", "-",
             ],
             Some(sql.to_string()),
@@ -153,19 +234,13 @@ async fn test_migration(
     // 4. Two seconds after that, ask who is blocking it.
     let watcher = async {
         tokio::time::sleep(Duration::from_secs(3)).await;
-        run(
-            client,
-            &fork.id,
-            &["psql", "-U", "postgres", "-d", "postgres", "-tA", "-F", "|", "-c", BLOCKER_SQL],
-            None,
-        )
-        .await
+        ask(client, &fork.id, BLOCKER_SQL).await
     };
 
     // Run all four at the same time and wait for them to finish.
     let (load, waiting, migration, watcher) = tokio::join!(load, waiting, migration, watcher);
-    let (code, _out, err) = migration?;
-    let (_, blockers, _) = watcher?;
+    let (code, out, err) = migration?;
+    let blockers = watcher?;
     let (load_code, load_out, load_err) = load?;
     let (_, waiting_out, _) = waiting?;
 
@@ -183,23 +258,55 @@ async fn test_migration(
     println!("  every half second: {waiting:?}");
 
     let verdict = judge(code, &err, stuck, sent);
-    let mut outcome = Outcome { label: label.to_string(), verdict, blocker: None, failure: None };
 
-    if verdict == Verdict::Blocked {
-        if let Some(row) = blockers.lines().find(|l| !l.trim().is_empty()) {
-            let f: Vec<&str> = row.split('|').collect();
-            outcome.blocker = Some(format!(
-                "pid {}, open for {}, running: {}",
-                f.first().copied().unwrap_or("?"),
-                f.get(1).copied().unwrap_or("?"),
-                f.get(2).copied().unwrap_or("?"),
-            ));
-        }
+    let after = ask(client, &fork.id, SHAPE_SQL).await?;
+    let (size_before, tables_before) = read_shape(&before);
+    let (size_after, tables_after) = read_shape(&after);
+
+    let row: Vec<&str> = blockers.lines().next().unwrap_or("").splitn(7, '|').collect();
+    let blocker = match row[..] {
+        [pid, app, open_for, holds, table, wants, query] if verdict == Verdict::Blocked => Some(Blocker {
+            pid: pid.into(),
+            app: app.into(),
+            open_for: open_for.into(),
+            holds: holds.into(),
+            table: table.into(),
+            wants: wants.into(),
+            query: query.into(),
+        }),
+        _ => None,
+    };
+
+    Ok(Outcome {
+        file: file_of(path),
+        sql: sql.to_string(),
+        verdict,
+        blocker,
+        failure: (verdict == Verdict::Failed).then(|| err.trim().to_string()),
+        waiting,
+        stuck,
+        sent,
+        seconds: read_seconds(&out),
+        growth: pretty_size(size_after - size_before),
+        rewritten: (code == 0).then(|| count_rewrites(&tables_before, &tables_after)),
+        has_undo: std::path::Path::new(path).with_extension("down.sql").exists(),
+    })
+}
+
+fn pretty_size(bytes: i64) -> String {
+    match bytes {
+        b if b <= 0 => "None".to_string(),
+        b if b < 1024 * 1024 => format!("{} KB", b / 1024),
+        b => format!("{:.1} MB", b as f64 / 1024.0 / 1024.0),
     }
-    if verdict == Verdict::Failed {
-        outcome.failure = Some(err.trim().to_string());
-    }
-    Ok(outcome)
+}
+
+fn file_of(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("migration.sql")
+        .to_string()
 }
 
 fn label_of(path: &str) -> String {
@@ -231,6 +338,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .find(|m| m.name == "prod")
         .ok_or("no machine named prod")?;
 
+    let facts = ask(&client, &prod.id, SOURCE_SQL).await?;
+    let facts: Vec<&str> = facts.trim().split('|').collect();
+
     // One snapshot of production, shared by every migration we test.
     let point = client.machine(&prod.id).capture().name("dryfork").await?;
     println!("Snapshotted production. Testing {} migration(s) from the same instant.\n", args.len());
@@ -239,9 +349,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let tests = async {
         let mut outcomes = Vec::new();
         for (path, sql) in &migrations {
-            let label = label_of(path);
-            println!("→ {label} ({path})");
-            outcomes.push(test_on_fork(&client, &point.id, &label, sql).await?);
+            println!("→ {path}");
+            outcomes.push(test_on_fork(&client, &point.id, path, sql).await?);
         }
         Ok::<_, Box<dyn Error>>(outcomes)
     }
@@ -255,17 +364,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
     println!("RESULTS (same production state, same instant)");
     println!("========================================");
     for o in &outcomes {
-        println!("\n{}: {}", o.label, o.verdict);
+        println!("\n{}: {}", o.file, o.verdict);
         if let Some(b) = &o.blocker {
-            println!("  blocked by {b}");
+            println!("  blocked by pid {}, open for {}, running: {}", b.pid, b.open_for, b.query);
         }
         if let Some(f) = &o.failure {
             println!("  {f}");
         }
     }
     if outcomes.len() > 1 {
-        let safe: Vec<&str> = outcomes.iter().filter(|o| o.verdict == Verdict::Safe).map(|o| o.label.as_str()).collect();
-        let risky: Vec<&str> = outcomes.iter().filter(|o| matches!(o.verdict, Verdict::Blocked | Verdict::Slow)).map(|o| o.label.as_str()).collect();
+        let safe: Vec<&str> = outcomes.iter().filter(|o| o.verdict == Verdict::Safe).map(|o| o.file.as_str()).collect();
+        let risky: Vec<&str> = outcomes.iter().filter(|o| matches!(o.verdict, Verdict::Blocked | Verdict::Slow)).map(|o| o.file.as_str()).collect();
         if !safe.is_empty() && !risky.is_empty() {
             println!("\nSafe to ship now: {}", safe.join(", "));
             println!("Would stall production now: {}", risky.join(", "));
@@ -273,5 +382,34 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
     println!("========================================\n");
 
+    let source = report::Source {
+        db_size: facts.first().unwrap_or(&"unknown").to_string(),
+        date: facts.get(1).unwrap_or(&"").to_string(),
+        time: facts.get(2).unwrap_or(&"").to_string(),
+        snapshot: point.id.to_string(),
+    };
+    report::write("report.html", &source, &outcomes)?;
+    println!("Wrote report.html");
+
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_file_for_the_same_table_is_a_rewrite() {
+        assert_eq!(count_rewrites(&["1 10", "2 20"], &["1 10", "2 99"]), 1);
+    }
+
+    #[test]
+    fn new_and_dropped_tables_are_not_rewrites() {
+        assert_eq!(count_rewrites(&["1 10", "2 20"], &["1 10", "3 30"]), 0);
+    }
+
+    #[test]
+    fn timing_lines_are_added_up() {
+        assert_eq!(read_seconds("ALTER TABLE\nTime: 1500.0 ms (00:01.500)\nTime: 500.0 ms\n"), 2.0);
+    }
 }

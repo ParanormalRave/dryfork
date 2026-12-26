@@ -155,6 +155,25 @@ Everything in this repository was written during the virtax Holiday Hackathon. I
 builds on the virtax Rust SDK (`virtax` on crates.io) and Tokio, and uses Envi
 for secret management. No earlier code was carried in.
 
+## How forks are managed
+
+Each fork is a Rust value that owns its virtax machine and network.
+
+- **Isolation comes from virtax.** Every fork is its own VM, with no outbound network access.
+- **Cleanup comes from ownership.** `destroy(self)` takes the fork, so using it after deletion is a compile error.
+- **Failed tests clean up too.** The fork is destroyed before any test error is returned.
+
+Known limitation: a crash or Ctrl+C can still leave a fork behind.
+
+## Example result
+
+One open transaction was holding a lock on `orders`. Both migrations were tested from the same snapshot.
+
+| Migration | Verdict | App queries stuck |
+|---|---|---|
+| `ALTER TABLE orders ADD COLUMN phone text` | BLOCKED | 51 of 67 |
+| `CREATE TABLE order_notes (...)` | SAFE | 0 of 69 |
+
 ## License
 
 MIT

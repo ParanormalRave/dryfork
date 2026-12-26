@@ -60,6 +60,9 @@ async fn wait_for_pg(client: &Client, id: &MachineId) -> Result<(), Box<dyn Erro
 // Finds what is blocking the migration's ALTER, while it waits.
 const BLOCKER_SQL: &str = "SELECT bl.pid, coalesce((now() - bl.xact_start)::text, '?'), left(regexp_replace(bl.query, '\\s+', ' ', 'g'), 60) FROM pg_stat_activity act JOIN LATERAL unnest(pg_blocking_pids(act.pid)) AS b(pid) ON true JOIN pg_stat_activity bl ON bl.pid = b.pid WHERE act.query ILIKE '%alter table%' AND act.pid <> pg_backend_pid();";
 
+// Give the fork its own password, so a leaked fork never reveals production's.
+const ROTATE_SQL: &str = "SELECT 'df_' || replace(gen_random_uuid()::text, '-', '') AS newpw \\gset\nALTER ROLE postgres PASSWORD :'newpw';";
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let path = std::env::args().nth(1).ok_or("usage: dryfork <migration.sql>")?;
@@ -91,6 +94,19 @@ async fn main() -> Result<(), Box<dyn Error>> {
     };
     println!("Forked prod into {}", fork.id);
     wait_for_pg(&client, &fork.id).await?;
+
+    // Rotate the fork's password so it no longer matches production's.
+    let (rc, _, rerr) = run(
+        &client,
+        &fork.id,
+        &["psql", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-f", "-"],
+        Some(ROTATE_SQL.to_string()),
+    )
+    .await?;
+    if rc != 0 {
+        return Err(format!("could not rotate the fork's password: {rerr}").into());
+    }
+    println!("Rotated the fork's postgres password");
 
     // Run the migration and, at the same time, watch for what blocks it.
     let migration = run(

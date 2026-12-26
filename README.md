@@ -73,13 +73,13 @@ Work in progress. What runs today, and what is next:
 - [x] Fork a running Postgres machine (memory + disk), on an isolated network
       with egress blocked
 - [x] Delete the fork, its disk, its point and its network
-- [x] Verified by hand: an open transaction and its locks survive the fork, and
-      a migration run behind that lock times out on the fork while production is
+- [x] An open transaction and its locks survive the fork, while production is
       untouched
-- [ ] Run a migration file on the fork and report SAFE / BLOCKED / INCONCLUSIVE
-- [ ] Drive realistic query load during the migration and record what gets
-      blocked, for how long
-- [ ] Fork the same point twice and compare two migration strategies side by side
+- [x] Run a migration file on the fork and report SAFE or BLOCKED
+- [x] Name the exact transaction that blocks the migration (pid, query, age)
+- [x] Give each fork its own password, so a leaked fork can't reveal prod's
+- [ ] Drive realistic query load during the migration and count what queues
+- [ ] Fork the same point twice and compare two migrations side by side
 - [ ] HTML report and run history
 
 ## What makes it different
@@ -89,6 +89,9 @@ on a branch and diff the result. Dryfork's focus is narrower and, as far as we
 have found, unclaimed: **the collision between a migration and production's live
 locks.** It keeps the inherited transactions that other tools close, and reports
 the blocking those transactions cause — the thing that actually takes apps down.
+Unlike other forking tools, Dryfork deliberately keeps the transactions and
+locks a fork inherits, instead of clearing them. Those inherited locks are the
+whole point: they are what reveal that a migration would block.
 
 ## Architecture
 
@@ -115,23 +118,25 @@ injected at run time with `envi run`; they are never written to this repo.
 
 ## Security
 
-Dryfork runs other people's SQL by design, so its own safety is part of the
-design, not an afterthought:
+Dryfork runs other people's SQL by design, so the fork is contained, not trusted:
 
-- **Isolated forks.** Each fork runs on its own virtax network with outbound
-  traffic blocked from the moment it starts, so a fork can never reach
-  production, send mail, or call out.
+- **No network out.** Each fork runs on its own virtax network with outbound
+  traffic blocked from the moment it starts. Even a hostile migration cannot
+  reach production, send mail, or call home.
+- **Its own password.** Right after a fork boots, Dryfork rotates its Postgres
+  password, so a leaked fork never reveals production's.
+- **Destroyed after the test.** Every fork, its disk, snapshot and network are
+  deleted when the run ends, so nothing it did outlives it.
 - **Migrations run on forks only.** The tool never runs a migration against the
   production machine.
-- **No superuser.** Migrations run as a role that owns the tables but is not a
-  Postgres superuser, so a hostile migration cannot reach the shell through
-  `COPY ... TO PROGRAM`.
-- **No shell string building.** User input is passed as arguments, never
-  concatenated into a shell command.
-- **Short-lived forks.** Each fork has an owner and an expiry and is deleted
-  after the test; a cap limits how many run at once.
-- **Secrets stay out of Git.** The virtax key and database passwords live in
-  Envi, not in this repository or its history.
+- **No shell string building.** Commands are passed as argument lists, never
+  concatenated into a shell line.
+- **Secrets stay out of Git.** The virtax key lives in the environment, not in
+  this repository.
+
+Known limitation: migrations currently run as the `postgres` role. Running them
+as a non-superuser role is on the roadmap; today's containment relies on the
+network isolation and the throwaway fork above.
 
 ## Running it
 

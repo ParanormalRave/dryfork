@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/logo.svg" width="150" alt="Dryfork logo"></p>
+<p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="docs/logo-light.svg"><img src="docs/logo.svg" width="150" alt="Dryfork logo"></picture></p>
 
 # Dryfork
 
@@ -172,7 +172,9 @@ dryfork/
     bad.sql
     good.sql
   docs/
+    index.html
     logo.svg
+    logo-light.svg
     sample-report.html
     five-runs.txt
   load.sql
@@ -190,7 +192,8 @@ dryfork/
 | `src/report.html` | The report page design. It is built into the program when it compiles. |
 | `examples/bad.sql` | Adds a column to `orders`. Blocked while another transaction is using the table. |
 | `examples/good.sql` | Creates a new table, so it does not wait for `orders`. |
-| `docs/logo.svg` | The Dryfork logo. |
+| `docs/logo.svg`, `docs/logo-light.svg` | The Dryfork logo, for dark and light pages. |
+| `docs/index.html` | Opens the sample report from the project page. |
 | `docs/sample-report.html` | A real report from the run shown above. |
 | `docs/five-runs.txt` | The raw output of five runs in a row. |
 | `load.sql` | The normal app query sent while a migration runs. |

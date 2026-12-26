@@ -1,10 +1,14 @@
+mod fork;
+mod verdict;
+
 use std::error::Error;
 use std::time::Duration;
 
 use tokio_stream::StreamExt;
-use virtax::{
-    Arrival, Client, Egress, Ended, Exec, MachineId, Net, PointId, RemoveDisks, Typed, Written,
-};
+use virtax::{Client, Ended, Exec, MachineId, PointId, Typed, Written};
+
+use fork::Fork;
+use verdict::{judge, Verdict};
 
 /// Run a command inside a machine. Returns (exit code, stdout, stderr).
 async fn run(
@@ -60,34 +64,43 @@ const BLOCKER_SQL: &str = "SELECT bl.pid, coalesce((now() - bl.xact_start)::text
 
 const ROTATE_SQL: &str = "SELECT 'df_' || replace(gen_random_uuid()::text, '-', '') AS newpw \\gset\nALTER ROLE postgres PASSWORD :'newpw';";
 
+/// The normal app query we keep sending while a migration runs.
+const LOAD_SQL: &str = include_str!("../load.sql");
+
+/// Counts how many of those queries are stuck behind a lock. Repeats 17 times, every half second.
+const WAITING_SQL: &str = "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'pgbench' AND wait_event_type = 'Lock' \\watch i=0.5 c=17\n";
+
 /// The result of testing one migration on one fork.
 struct Outcome {
     label: String,
-    verdict: String,
+    verdict: Verdict,
     blocker: Option<String>,
     failure: Option<String>,
 }
 
-/// Fork the given point, run one migration on the fork, and report. Cleans up its fork.
+/// Make a fork, test one migration on it, and always delete the fork afterwards.
 async fn test_on_fork(
     client: &Client,
     point_id: &PointId,
     label: &str,
     sql: &str,
 ) -> Result<Outcome, Box<dyn Error>> {
-    let network = client.networks().create().name(format!("dryfork-{label}")).await?;
-    let disk = client.point(point_id).boot_disk().await?;
-    let fork = match client
-        .machines()
-        .create_from_point(point_id, &disk.id)
-        .name(format!("dryfork-{label}"))
-        .net(Net::new("eth0", &network.id).egress(Egress::Nothing))
-        .wait()
-        .await?
-    {
-        Arrival::Arrived(m) => m,
-        other => return Err(format!("fork for {label} did not start: {other:?}").into()),
-    };
+    let fork = Fork::create(client, point_id, label).await?;
+    let result = test_migration(client, &fork, label, sql).await;
+    let cleaned = fork.destroy().await;
+
+    let outcome = result?;
+    cleaned?;
+    Ok(outcome)
+}
+
+/// Run one migration on a fork while normal app traffic is flowing.
+async fn test_migration(
+    client: &Client,
+    fork: &Fork<'_>,
+    label: &str,
+    sql: &str,
+) -> Result<Outcome, Box<dyn Error>> {
     wait_for_pg(client, &fork.id).await?;
 
     // Rotate the fork's password.
@@ -99,21 +112,47 @@ async fn test_on_fork(
     )
     .await?;
 
-    // Run the migration and watch for a blocker at the same time.
-    let migration = run(
+    // 1. Normal app traffic: 10 queries a second for 8 seconds.
+    let load = run(
         client,
         &fork.id,
         &[
-            "psql", "-U", "postgres", "-d", "postgres",
-            "-v", "ON_ERROR_STOP=1",
-            "-c", "SET application_name = 'dryfork_mig'",
-            "-c", "SET lock_timeout = '5s'",
-            "-f", "-",
+            "pgbench", "-U", "postgres", "-n",
+            "-c", "60", "-j", "2", "-R", "10", "-T", "8",
+            "-f", "-", "postgres",
         ],
-        Some(sql.to_string()),
+        Some(LOAD_SQL.to_string()),
     );
+
+    // 2. Every half second, count how many of those queries are stuck.
+    let waiting = run(
+        client,
+        &fork.id,
+        &["psql", "-U", "postgres", "-d", "postgres", "-tA", "-f", "-"],
+        Some(WAITING_SQL.to_string()),
+    );
+
+    // 3. The migration, started one second in.
+    let migration = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        run(
+            client,
+            &fork.id,
+            &[
+                "psql", "-U", "postgres", "-d", "postgres",
+                "-v", "ON_ERROR_STOP=1",
+                "-c", "SET application_name = 'dryfork_mig'",
+                "-c", "SET lock_timeout = '5s'",
+                "-f", "-",
+            ],
+            Some(sql.to_string()),
+        )
+        .await
+    };
+
+    // 4. Two seconds after that, ask who is blocking it.
     let watcher = async {
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
         run(
             client,
             &fork.id,
@@ -122,22 +161,32 @@ async fn test_on_fork(
         )
         .await
     };
-    let (migration, watcher) = tokio::join!(migration, watcher);
+
+    // Run all four at the same time and wait for them to finish.
+    let (load, waiting, migration, watcher) = tokio::join!(load, waiting, migration, watcher);
     let (code, _out, err) = migration?;
     let (_, blockers, _) = watcher?;
+    let (load_code, load_out, load_err) = load?;
+    let (_, waiting_out, _) = waiting?;
 
-    let mut outcome = Outcome {
-        label: label.to_string(),
-        verdict: String::new(),
-        blocker: None,
-        failure: None,
-    };
-    if code == 0 {
-        outcome.verdict = "SAFE".into();
-    } else if err.to_lowercase().contains("lock timeout") {
-        outcome.verdict = "BLOCKED".into();
-        let row = blockers.lines().find(|l| !l.trim().is_empty());
-        if let Some(row) = row {
+    if load_code != 0 {
+        println!("  query load had a problem: {}", load_err.trim());
+    }
+    let waiting: Vec<u32> = waiting_out.lines().filter_map(|l| l.trim().parse().ok()).collect();
+    let stuck = waiting.iter().max().copied().unwrap_or(0);
+    let sent: u32 = load_out
+        .lines()
+        .find_map(|l| l.strip_prefix("number of transactions actually processed: "))
+        .and_then(|n| n.split('/').next()?.trim().parse().ok())
+        .unwrap_or(0);
+    println!("  app queries stuck: {stuck} of {sent}");
+    println!("  every half second: {waiting:?}");
+
+    let verdict = judge(code, &err, stuck, sent);
+    let mut outcome = Outcome { label: label.to_string(), verdict, blocker: None, failure: None };
+
+    if verdict == Verdict::Blocked {
+        if let Some(row) = blockers.lines().find(|l| !l.trim().is_empty()) {
             let f: Vec<&str> = row.split('|').collect();
             outcome.blocker = Some(format!(
                 "pid {}, open for {}, running: {}",
@@ -146,15 +195,10 @@ async fn test_on_fork(
                 f.get(2).copied().unwrap_or("?"),
             ));
         }
-    } else {
-        outcome.verdict = "FAILED".into();
+    }
+    if verdict == Verdict::Failed {
         outcome.failure = Some(err.trim().to_string());
     }
-
-    // Clean up this fork.
-    client.machine(&fork.id).stop().force().wait().await?;
-    client.machine(&fork.id).remove().disks(RemoveDisks::Boot).await?;
-    client.network(&network.id).remove().await?;
     Ok(outcome)
 }
 
@@ -173,6 +217,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
         return Err("usage: dryfork <migration.sql> [other.sql]".into());
     }
 
+    // Read every file first, so a wrong path stops us before we touch production.
+    let mut migrations = Vec::new();
+    for path in &args {
+        let sql = std::fs::read_to_string(path).map_err(|e| format!("can't read {path}: {e}"))?;
+        migrations.push((path, sql));
+    }
+
     let client = Client::from_env().await?;
     let machines = client.machines().list().await?;
     let prod = machines
@@ -184,14 +235,20 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let point = client.machine(&prod.id).capture().name("dryfork").await?;
     println!("Snapshotted production. Testing {} migration(s) from the same instant.\n", args.len());
 
-    let mut outcomes = Vec::new();
-    for path in &args {
-        let sql = std::fs::read_to_string(path)?;
-        let label = label_of(path);
-        println!("→ {label} ({path})");
-        outcomes.push(test_on_fork(&client, &point.id, &label, &sql).await?);
+    // Test each one. Whatever happens in here, the snapshot is removed below.
+    let tests = async {
+        let mut outcomes = Vec::new();
+        for (path, sql) in &migrations {
+            let label = label_of(path);
+            println!("→ {label} ({path})");
+            outcomes.push(test_on_fork(&client, &point.id, &label, sql).await?);
+        }
+        Ok::<_, Box<dyn Error>>(outcomes)
     }
-    client.point(&point.id).remove().await?;
+    .await;
+    let removed = client.point(&point.id).remove().await;
+    let outcomes = tests?;
+    removed?;
 
     // Report
     println!("\n========================================");
@@ -207,11 +264,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     if outcomes.len() > 1 {
-        let safe: Vec<&str> = outcomes.iter().filter(|o| o.verdict == "SAFE").map(|o| o.label.as_str()).collect();
-        let blocked: Vec<&str> = outcomes.iter().filter(|o| o.verdict == "BLOCKED").map(|o| o.label.as_str()).collect();
-        if !safe.is_empty() && !blocked.is_empty() {
+        let safe: Vec<&str> = outcomes.iter().filter(|o| o.verdict == Verdict::Safe).map(|o| o.label.as_str()).collect();
+        let risky: Vec<&str> = outcomes.iter().filter(|o| matches!(o.verdict, Verdict::Blocked | Verdict::Slow)).map(|o| o.label.as_str()).collect();
+        if !safe.is_empty() && !risky.is_empty() {
             println!("\nSafe to ship now: {}", safe.join(", "));
-            println!("Would stall production now: {}", blocked.join(", "));
+            println!("Would stall production now: {}", risky.join(", "));
         }
     }
     println!("========================================\n");

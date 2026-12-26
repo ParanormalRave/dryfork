@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo.svg" width="150" alt="Dryfork logo"></p>
+
 # Dryfork
 
 **Test a database migration against what production is doing *right now*, with its
@@ -22,8 +24,9 @@ The test was then repeated 5 times in a row. `bad.sql` was blocked every time, w
 37 to 51 app queries stuck, and 0 once the blocker was ended. `good.sql` was safe
 every time. [Raw output](docs/five-runs.txt).
 
-See the [full report from this run](docs/sample-report.html) (download it and
-open it in a browser).
+See the full report from the first run:
+[open it in your browser](https://paranormalrave.github.io/dryfork/sample-report.html)
+or [view the file](docs/sample-report.html).
 
 ## The problem
 
@@ -123,6 +126,11 @@ export VIRTAX_API=<your cluster address>
 export VIRTAX_API_KEY=<your key>
 ```
 
+Or keep both in [Envi](https://envisecrets.com) and let it hand them over at run
+time. `envi.toml` holds only project IDs. Use your own project with `envi init`.
+
+    envi run -- cargo run -- examples/bad.sql examples/good.sql
+
 **2. Create the sample table on `prod`**
 
 ```sql
@@ -164,9 +172,11 @@ dryfork/
     bad.sql
     good.sql
   docs/
+    logo.svg
     sample-report.html
     five-runs.txt
   load.sql
+  envi.toml
   Cargo.toml
   Cargo.lock
 ```
@@ -180,9 +190,11 @@ dryfork/
 | `src/report.html` | The report page design. It is built into the program when it compiles. |
 | `examples/bad.sql` | Adds a column to `orders`. Blocked while another transaction is using the table. |
 | `examples/good.sql` | Creates a new table, so it does not wait for `orders`. |
+| `docs/logo.svg` | The Dryfork logo. |
 | `docs/sample-report.html` | A real report from the run shown above. |
 | `docs/five-runs.txt` | The raw output of five runs in a row. |
 | `load.sql` | The normal app query sent while a migration runs. |
+| `envi.toml` | Links this folder to an Envi project. Holds IDs, not secrets. |
 | `Cargo.toml`, `Cargo.lock` | The Rust dependencies and their exact versions. |
 
 ## How forks are managed
@@ -206,7 +218,8 @@ Each fork is a Rust value that owns its virtax machine and network.
 - **Its own password.** Dryfork changes the fork's `postgres` password before the
   migration runs.
 - **No shell strings.** Commands are passed as argument lists.
-- **No keys in Git.** The virtax key is read from the environment.
+- **No keys in Git.** The virtax key is read from the environment, or handed over by
+  Envi.
 
 ## Known limitations
 

@@ -18,6 +18,10 @@ from the same snapshot, while normal app queries were running.
 | The same change, with the blocker ended first on a second fork | Not tested | **SAFE** | 0 of 60 |
 | `CREATE TABLE order_notes (...)` | Not tested | **SAFE** | 0 of 61 |
 
+The test was then repeated 5 times in a row. `bad.sql` was blocked every time, with
+37 to 51 app queries stuck, and 0 once the blocker was ended. `good.sql` was safe
+every time. [Raw output](docs/five-runs.txt).
+
 See the [full report from this run](docs/sample-report.html) (download it and
 open it in a browser).
 
@@ -161,6 +165,7 @@ dryfork/
     good.sql
   docs/
     sample-report.html
+    five-runs.txt
   load.sql
   Cargo.toml
   Cargo.lock
@@ -176,6 +181,7 @@ dryfork/
 | `examples/bad.sql` | Adds a column to `orders`. Blocked while another transaction is using the table. |
 | `examples/good.sql` | Creates a new table, so it does not wait for `orders`. |
 | `docs/sample-report.html` | A real report from the run shown above. |
+| `docs/five-runs.txt` | The raw output of five runs in a row. |
 | `load.sql` | The normal app query sent while a migration runs. |
 | `Cargo.toml`, `Cargo.lock` | The Rust dependencies and their exact versions. |
 
